@@ -68,7 +68,7 @@ def format_alert(event: AlertEvent, t_tg_sent: float | None = None) -> str:
 
 def format_timestamps_log(event: AlertEvent, t_tg_sent: float | None) -> str:
     """One-line telemetry log with the 3 alert timestamps."""
-    sent = fmt_ts(t_tg_sent) if t_tg_sent is not None else "n/a(dry-run)"
+    sent = fmt_ts(t_tg_sent) if t_tg_sent is not None else "n/a(not sent: dry-run or no chat_id yet)"
     end = t_tg_sent if t_tg_sent is not None else event.t_proc_done
     return (
         f"TIMESTAMPS {event.alert_type.value} {event.side}: t_recv={fmt_ts(event.t_recv)} "

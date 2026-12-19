@@ -73,7 +73,7 @@ class OrderBook:
         return min(self.asks) if self.asks else None
 
     def depth_within_band_usd(self, band_cents: float = 2.0) -> tuple[float, float]:
-        """Compute executable USD depth within ±band_cents of best bid and best ask.
+        """Compute observed USD depth within ±band_cents of best bid and best ask.
 
         Bid depth sums price * size for all bids in [best_bid - band, best_bid].
         Ask depth sums price * size for all asks in [best_ask, best_ask + band].

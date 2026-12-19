@@ -21,21 +21,30 @@ def test_format_alert_contains_required_fields():
         depth_before_usd=1500.0,
         depth_after_usd=720.0,
         depth_band_cents=2.0,
+        bid_depth_before_usd=900.0,
+        bid_depth_after_usd=300.0,
+        ask_depth_before_usd=600.0,
+        ask_depth_after_usd=420.0,
         btc_price=47250.5,
         btc_change_pct=-0.35,
         wire_latency_ms=15.2,
         proc_latency_ms=0.142,
-        detail="Executable ±2¢ depth dropped 52.0% (threshold 40%)",
+        detail="Observed ±2¢ depth dropped: BID -66.7% (threshold 40%)",
+        t_recv=1797742800.000,
+        t_proc_done=1797742800.0004,
         triggered_at=datetime(2026, 12, 20, 1, 0, 0, tzinfo=timezone.utc),
     )
-    text = format_alert(ev)
+    text = format_alert(ev, t_tg_sent=1797742800.250)
     assert "[LIQUIDITY DROP]" in text
     assert "Will Bitcoin reach $48,000? (YES)" in text
     assert "bid 0.540 / ask 0.560 | spread 2.00¢" in text
-    assert "$1,500.00 -> $720.00" in text
+    assert "Bid depth (±2¢): $900.00 -> $300.00 (-66.7%)" in text
+    assert "Ask depth (±2¢): $600.00 -> $420.00 (-30.0%)" in text
+    assert "Last book update: 2026-12-20 01:00:00.000 UTC" in text
+    assert "recv->send 250.0ms" in text
+    assert "guaranteed" not in text.lower()
     assert "$47,250.50 (-0.35% 60s)" in text
-    assert "wire 15.2ms | local proc 0.142ms" in text
-    assert "2026-12-20 01:00:00 UTC" in text
+    assert "local proc 0.142ms" in text
 
 
 def test_telegram_commands_and_settings_update():
@@ -50,12 +59,15 @@ def test_telegram_commands_and_settings_update():
         token="dummy",
         default_chat_id="123",
         thresholds=thresholds,
-        tokens=tokens,
+        get_tokens=lambda: tokens,
         get_snapshots=lambda: {},
         btc_ticker=btc,
         pm_latency=LatencyStats(),
         bn_latency=LatencyStats(),
+        get_mode_note=lambda: "mode=auto -> live 5m BTC Up/Down market",
+        persist_settings=False,
     )
+    assert "5m" in (bot.handle_command("/mode") or "")
 
     assert "Public Demo" in (bot.handle_command("/start") or "")
     assert "Tracked Polymarket CLOB Markets" in (bot.handle_command("/markets") or "")

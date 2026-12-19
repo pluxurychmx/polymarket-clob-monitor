@@ -41,7 +41,7 @@ class OrderBookSnapshot:
     band_cents: float
     bid_levels: int
     ask_levels: int
-    timestamp: float  # Unix epoch seconds (local monotonic-aligned wall time)
+    timestamp: float  # Unix epoch seconds (local wall time of the last book update)
 
 
 @dataclass
@@ -122,9 +122,15 @@ class AlertEvent:
     depth_before_usd: float
     depth_after_usd: float
     depth_band_cents: float
+    bid_depth_before_usd: float
+    bid_depth_after_usd: float
+    ask_depth_before_usd: float
+    ask_depth_after_usd: float
     btc_price: float | None
     btc_change_pct: float | None
     wire_latency_ms: float | None
     proc_latency_ms: float
     detail: str
+    t_recv: float = 0.0  # epoch seconds, WS frame received
+    t_proc_done: float = 0.0  # epoch seconds, alert evaluation finished
     triggered_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

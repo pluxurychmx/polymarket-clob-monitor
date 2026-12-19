@@ -74,6 +74,7 @@ class MonitorConfig:
     market_name: str = ""
     market_query: str = "bitcoin"
     dry_run: bool = False
+    persist_settings: bool = True
     duration_sec: float | None = None
     thresholds: AlertThresholds = field(default_factory=AlertThresholds)
 

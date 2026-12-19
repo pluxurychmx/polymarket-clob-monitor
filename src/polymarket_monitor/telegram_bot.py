@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 from typing import Callable
 
 import aiohttp
 
 from .config import AlertThresholds
+from .settings_store import save_settings
 from .formatter import format_alert, format_markets_status, format_settings
 from .models import AlertEvent, BinanceTicker, LatencyStats, OrderBookSnapshot, TokenMeta
 
@@ -45,16 +47,20 @@ class TelegramBotClient:
         token: str,
         default_chat_id: str,
         thresholds: AlertThresholds,
-        tokens: list[TokenMeta],
+        get_tokens: Callable[[], list[TokenMeta]],
         get_snapshots: Callable[[], dict[str, OrderBookSnapshot]],
         btc_ticker: BinanceTicker,
         pm_latency: LatencyStats,
         bn_latency: LatencyStats,
+        get_mode_note: Callable[[], str] = lambda: "",
+        persist_settings: bool = True,
     ) -> None:
         self.base_url = f"https://api.telegram.org/bot{token}"
         self.default_chat_id = default_chat_id
         self.thresholds = thresholds
-        self.tokens = tokens
+        self.get_tokens = get_tokens
+        self.get_mode_note = get_mode_note
+        self.persist_settings = persist_settings
         self.get_snapshots = get_snapshots
         self.btc_ticker = btc_ticker
         self.pm_latency = pm_latency
@@ -88,10 +94,12 @@ class TelegramBotClient:
             logger.warning("Telegram sendMessage error: %s", exc)
             return False
 
-    async def send_alert(self, event: AlertEvent) -> None:
+    async def send_alert(self, event: AlertEvent) -> float | None:
+        """Send alert; returns epoch time when Telegram confirmed delivery (t_tg_sent) or None."""
         if not self.default_chat_id:
-            return
-        await self.send_message(self.default_chat_id, format_alert(event))
+            return None
+        ok = await self.send_message(self.default_chat_id, format_alert(event))
+        return time.time() if ok else None
 
     def handle_command(self, text: str) -> str | None:
         """Pure command router (unit-testable without network)."""
@@ -102,7 +110,7 @@ class TelegramBotClient:
         cmd = stripped.split()[0].split("@")[0].lower()
 
         if cmd == "/start":
-            market_names = sorted({t.market_name for t in self.tokens})
+            market_names = sorted({t.market_name for t in self.get_tokens()})
             tracked = ", ".join(market_names) if market_names else "none"
             return (
                 "Polymarket CLOB Microstructure Monitor (Public Demo)\n"
@@ -110,17 +118,22 @@ class TelegramBotClient:
                 "Mode: Read-only public feeds (Polymarket CLOB WS + Binance BTCUSDT WS)\n\n"
                 "Commands:\n"
                 "/markets - live bid/ask, spread, ±2¢ depth & BTCUSDT\n"
-                "/settings - view or update alert thresholds"
+                "/settings - view or update alert thresholds\n"
+                "/mode - market selection mode & tracked market"
             )
 
         if cmd == "/markets":
             return format_markets_status(
-                tokens=self.tokens,
+                tokens=self.get_tokens(),
                 snapshots=self.get_snapshots(),
                 btc=self.btc_ticker,
                 pm_latency=self.pm_latency,
                 bn_latency=self.bn_latency,
+                mode_note=self.get_mode_note(),
             )
+
+        if cmd == "/mode":
+            return self.get_mode_note() or "Mode info unavailable"
 
         if cmd == "/settings":
             key, value, err = parse_settings_command(stripped)
@@ -129,10 +142,12 @@ class TelegramBotClient:
             if key is None or value is None:
                 return format_settings(self.thresholds)
             ok, msg = self.thresholds.update_setting(key, value)
+            if ok and self.persist_settings:
+                save_settings(self.thresholds)
             prefix = "OK: " if ok else "Error: "
             return f"{prefix}{msg}\n\n{format_settings(self.thresholds)}"
 
-        return "Unknown command. Available: /start, /markets, /settings"
+        return "Unknown command. Available: /start, /markets, /settings, /mode"
 
     async def poll_loop(self, stop_event: asyncio.Event) -> None:
         """Long-poll Telegram getUpdates until stop_event is set."""

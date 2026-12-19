@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 from typing import Any, Awaitable, Callable
 
 import aiohttp
@@ -143,6 +144,45 @@ async def discover_btc_market(
     ]
 
 
+async def discover_short_term_btc_market(
+    gamma_api_base: str = "https://gamma-api.polymarket.com",
+    now: float | None = None,
+    window_sec: int = 300,
+    slug_prefix: str = "btc-updown-5m",
+) -> tuple[list[TokenMeta], float] | None:
+    """Find the currently live 5-minute BTC Up/Down market (slug btc-updown-5m-<window_start>).
+
+    Returns (tokens, end_ts_epoch) or None if no live orderbook market is found.
+    """
+    now = time.time() if now is None else now
+    start = int(now) - int(now) % window_sec
+    # Skip the current window if it closes within 60s (book is effectively resolved).
+    candidates = (start, start + window_sec) if (start + window_sec - now) > 60 else (start + window_sec,)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+        for ws_start in candidates:
+            slug = f"{slug_prefix}-{ws_start}"
+            try:
+                async with session.get(f"{gamma_api_base}/markets", params={"slug": slug}) as resp:
+                    if resp.status != 200:
+                        continue
+                    markets = await resp.json()
+            except Exception as exc:
+                logger.warning("Gamma 5m lookup failed for %s: %s", slug, exc)
+                continue
+            for m in markets:
+                if not m.get("enableOrderBook") or m.get("closed") or m.get("acceptingOrders") is False:
+                    continue
+                token_ids = _parse_json_list(m.get("clobTokenIds"))
+                if len(token_ids) < 2:
+                    continue
+                outcomes = _parse_json_list(m.get("outcomes")) or ["UP", "DOWN"]
+                question = str(m.get("question", slug))
+                vol = float(m.get("volume24hr") or 0.0)
+                tokens = [TokenMeta(token_ids[i], question, outcomes[i].upper(), slug, vol) for i in range(2)]
+                return tokens, float(ws_start + window_sec)
+    return None
+
+
 class PolymarketCLOBFeed:
     """Connects to Polymarket public CLOB WebSocket and maintains real L2 orderbooks."""
 
@@ -164,6 +204,13 @@ class PolymarketCLOBFeed:
         self.latency = LatencyStats()
         self.event_counts: dict[str, int] = {}
         self.connected: bool = False
+        self.reconnects: int = 0
+        self.duplicates_skipped: int = 0
+        # Bounded set of recently applied price_change keys. Level updates carry absolute sizes
+        # (idempotent), and every (re)connect starts with a full book snapshot, so this only
+        # filters exact replays of the same update.
+        self._seen_keys: set[tuple] = set()
+        self._seen_order: deque[tuple] = deque(maxlen=20000)
 
     async def _heartbeat(self, ws: Any, stop_event: asyncio.Event) -> None:
         while not stop_event.is_set():
@@ -228,6 +275,7 @@ class PolymarketCLOBFeed:
                 self.connected = False
                 if stop_event.is_set():
                     break
+                self.reconnects += 1
                 logger.warning("Polymarket CLOB WS disconnected (%s). Reconnecting in %.1fs...", exc, backoff)
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=backoff)
@@ -270,6 +318,15 @@ class PolymarketCLOBFeed:
                 book = self.books.get(asset_id)
                 if book is None:
                     continue
+                key = (asset_id, pc.get("epoch"), pc.get("seq"), pc.get("price"), pc.get("side"), pc.get("size"))
+                if pc.get("seq") is not None:
+                    if key in self._seen_keys:
+                        self.duplicates_skipped += 1
+                        continue
+                    if len(self._seen_order) == self._seen_order.maxlen:
+                        self._seen_keys.discard(self._seen_order[0])
+                    self._seen_order.append(key)
+                    self._seen_keys.add(key)
                 try:
                     price = float(pc["price"])
                     size = float(pc["size"])
@@ -312,6 +369,7 @@ class PolymarketCLOBFeed:
                     btc=self.btc_ticker,
                     wire_latency_ms=wire_ms,
                     proc_latency_ms=proc_ms,
+                    t_recv=now_sec,
                 )
             )
 
@@ -334,6 +392,9 @@ class BinanceBTCFeed:
         self.ticker = ticker
         self.latency = LatencyStats()
         self.connected: bool = False
+        self.reconnects: int = 0
+        self.duplicates_skipped: int = 0
+        self._last_trade_id: int | None = None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         backoff = 1.0
@@ -362,6 +423,11 @@ class BinanceBTCFeed:
                         t_proc = time.perf_counter()
                         try:
                             data = json.loads(raw)
+                            trade_id = int(data["t"]) if "t" in data else None
+                            if trade_id is not None and self._last_trade_id is not None and trade_id <= self._last_trade_id:
+                                self.duplicates_skipped += 1
+                                continue
+                            self._last_trade_id = trade_id
                             price = float(data["p"])
                             event_ms = int(data["E"]) if "E" in data else None
                         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -382,6 +448,7 @@ class BinanceBTCFeed:
                 if stop_event.is_set():
                     break
                 idx += 1
+                self.reconnects += 1
                 logger.warning("Binance WS error on %s (%s). Switching endpoint in %.1fs...", url, exc, backoff)
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=backoff)

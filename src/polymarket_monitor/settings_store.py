@@ -1,4 +1,4 @@
-"""Persist /settings thresholds to a gitignored local JSON file."""
+"""Persist /settings thresholds and Telegram subscribers in a gitignored local JSON file."""
 
 from __future__ import annotations
 
@@ -23,7 +23,30 @@ PERSIST_KEYS = (
     "tail_max_mid",
 )
 
+SUBSCRIBERS_KEY = "subscribers"
+SEEN_KEY = "seen_users"
+
 DEFAULT_PATH = Path(".runtime_settings.json")
+
+
+def _read(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Could not read %s: %s", path, exc)
+        return {}
+
+
+def _write(path: Path, data: dict) -> None:
+    try:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        logger.warning("Could not save %s: %s", path, exc)
 
 
 def load_settings(thresholds: AlertThresholds, path: Path = DEFAULT_PATH) -> bool:
@@ -34,6 +57,8 @@ def load_settings(thresholds: AlertThresholds, path: Path = DEFAULT_PATH) -> boo
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("Could not load settings from %s: %s", path, exc)
+        return False
+    if not isinstance(data, dict):
         return False
     for key in PERSIST_KEYS:
         if key not in data:
@@ -47,9 +72,28 @@ def load_settings(thresholds: AlertThresholds, path: Path = DEFAULT_PATH) -> boo
 
 
 def save_settings(thresholds: AlertThresholds, path: Path = DEFAULT_PATH) -> None:
-    """Write current thresholds to a gitignored local JSON file."""
-    payload = {k: getattr(thresholds, k) for k in PERSIST_KEYS}
-    try:
-        path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    except OSError as exc:
-        logger.warning("Could not save settings to %s: %s", path, exc)
+    """Write current thresholds, preserving subscriber lists stored in the same file."""
+    payload = _read(path)
+    payload.update({k: getattr(thresholds, k) for k in PERSIST_KEYS})
+    _write(path, payload)
+
+
+def _id_list(data: dict, key: str) -> list[str]:
+    raw = data.get(key, [])
+    if not isinstance(raw, list):
+        return []
+    return [str(x) for x in raw if isinstance(x, (str, int)) and str(x)]
+
+
+def load_subscribers(path: Path = DEFAULT_PATH) -> tuple[set[str], set[str]]:
+    """Return (active subscriber chat_ids, all chat_ids ever seen via /start)."""
+    data = _read(path)
+    return set(_id_list(data, SUBSCRIBERS_KEY)), set(_id_list(data, SEEN_KEY))
+
+
+def save_subscribers(subscribers: set[str], seen: set[str], path: Path = DEFAULT_PATH) -> None:
+    """Persist subscriber sets, preserving thresholds stored in the same file."""
+    payload = _read(path)
+    payload[SUBSCRIBERS_KEY] = sorted(subscribers)
+    payload[SEEN_KEY] = sorted(seen | subscribers)
+    _write(path, payload)

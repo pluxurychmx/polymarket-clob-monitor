@@ -91,7 +91,7 @@ async def run_monitor(config: MonitorConfig, mode: str = "auto") -> int:
         except NotImplementedError:
             pass
 
-    state: dict = {"tokens": [], "note": "", "feed": None}
+    state: dict = {"tokens": [], "note": "", "feed": None, "end_ts": None}
     tg_client: TelegramBotClient | None = None
     pm_latency = LatencyStats()  # shared across market rollovers
 
@@ -124,6 +124,7 @@ async def run_monitor(config: MonitorConfig, mode: str = "auto") -> int:
             bn_latency=bn_feed.latency,
             get_mode_note=lambda: state["note"],
             persist_settings=config.persist_settings,
+            get_market_end_ts=lambda: state["end_ts"],
         )
         await tg_client.__aenter__()
         bg_tasks.append(asyncio.create_task(tg_client.poll_loop(stop_event), name="telegram-poll"))
@@ -143,7 +144,7 @@ async def run_monitor(config: MonitorConfig, mode: str = "auto") -> int:
                     pass
                 continue
 
-            state["tokens"], state["note"] = tokens, note
+            state["tokens"], state["note"], state["end_ts"] = tokens, note, end_ts
             logger.info("Tracking: %s | %s | %s", tokens[0].market_name, note,
                         ", ".join(f"{t.side}={t.token_id[:10]}..." for t in tokens))
             for t in tokens:

@@ -85,11 +85,16 @@ def format_markets_status(
     pm_latency: LatencyStats,
     bn_latency: LatencyStats,
     mode_note: str = "",
+    end_ts: float | None = None,
+    now: float | None = None,
 ) -> str:
     """Format /markets output showing live orderbook metrics and Binance context."""
     lines = ["Tracked Polymarket CLOB Markets:"]
     if mode_note:
         lines.append(mode_note)
+    left = format_time_left(end_ts, now)
+    if left:
+        lines.append(left)
     for meta in tokens:
         snap = snapshots.get(meta.token_id)
         if snap is None or snap.best_bid is None or snap.best_ask is None:
@@ -135,3 +140,131 @@ def format_settings(thresholds: AlertThresholds) -> str:
             "Example: /settings spread_cents 2.5",
         ]
     )
+
+
+def format_time_left(end_ts: float | None, now: float | None = None) -> str:
+    """Human-readable time left until the current market window closes."""
+    if end_ts is None:
+        return ""
+    import time as _time
+
+    remaining = end_ts - (now if now is not None else _time.time())
+    if remaining <= 0:
+        return "Window: ended, rolling over to the next market..."
+    mins, secs = divmod(int(remaining), 60)
+    return f"Window closes in: {mins}m {secs:02d}s"
+
+
+def alert_summary_line(th: AlertThresholds) -> str:
+    return (
+        f"3 alerts: spread widening (>= {th.spread_cents:g}¢) | BID or ASK observed ±{th.depth_band_cents:g}¢ "
+        f"depth drop (>= {th.depth_drop_pct:g}% vs rolling baseline) | sharp probability move "
+        f"(>= {th.prob_move_cents:g}¢ mid in {int(th.prob_window_sec)}s)."
+    )
+
+
+def format_onboarding(
+    tokens: list[TokenMeta],
+    snapshots: dict[str, OrderBookSnapshot],
+    btc: BinanceTicker,
+    thresholds: AlertThresholds,
+    mode_note: str = "",
+    end_ts: float | None = None,
+    now: float | None = None,
+) -> str:
+    """Instant /start reply: current market, live snapshot, alert summary, commands."""
+    lines = ["Polymarket CLOB Microstructure Monitor (Public Demo)",
+             "You are subscribed to live alerts. Read-only public feeds, no keys.", ""]
+    if tokens:
+        t0 = tokens[0]
+        slug = f" [{t0.market_slug}]" if t0.market_slug else ""
+        lines.append(f"Monitoring now: {t0.market_name}{slug}")
+    else:
+        lines.append("Monitoring now: selecting market...")
+    left = format_time_left(end_ts, now)
+    if left:
+        lines.append(left)
+    if mode_note:
+        lines.append(mode_note)
+
+    lines.append("")
+    lines.append("Live snapshot:")
+    for meta in tokens:
+        snap = snapshots.get(meta.token_id)
+        if snap is None or snap.best_bid is None or snap.best_ask is None:
+            lines.append(f"- {meta.side}: waiting for orderbook snapshot...")
+            continue
+        lines.append(
+            f"- {meta.side}: mid {snap.mid_price:.3f} | bid {snap.best_bid:.3f} / ask {snap.best_ask:.3f} | "
+            f"spread {snap.spread_cents:.2f}¢"
+        )
+        lines.append(
+            f"  Bid depth (±{snap.band_cents:g}¢): ${snap.bid_depth_usd:,.2f} | "
+            f"Ask depth (±{snap.band_cents:g}¢): ${snap.ask_depth_usd:,.2f}"
+        )
+    if btc.price is not None:
+        chg = f" ({btc.change_pct:+.2f}% 60s)" if btc.change_pct is not None else ""
+        lines.append(f"Binance BTCUSDT: ${btc.price:,.2f}{chg}")
+    else:
+        lines.append("Binance BTCUSDT: connecting...")
+
+    lines += [
+        "",
+        alert_summary_line(thresholds),
+        "Observed ±2¢ depth = resting orders seen in the book, not guaranteed executable volume.",
+        "",
+        "Commands:",
+        "/status - live snapshot of the current market",
+        "/samples - [SAMPLE] examples of all 3 alert types",
+        "/settings - view alert thresholds",
+        "/stop - pause alerts for this chat",
+    ]
+    return "\n".join(lines)
+
+
+def format_samples(th: AlertThresholds) -> str:
+    """[SAMPLE] alerts rendered with the exact real alert layout (illustrative values)."""
+    from datetime import datetime, timezone
+
+    base = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+    name = "Bitcoin Up or Down - 5m window (example)"
+
+    def ev(kind, side, bid, ask, spread, bb, ba, ab, aa, detail, off):
+        return AlertEvent(
+            alert_type=kind, market_name=name, token_id="sample", side=side,
+            best_bid=bid, best_ask=ask, spread_cents=spread,
+            depth_before_usd=bb, depth_after_usd=ba, depth_band_cents=th.depth_band_cents,
+            bid_depth_before_usd=bb, bid_depth_after_usd=ba,
+            ask_depth_before_usd=ab, ask_depth_after_usd=aa,
+            btc_price=46500.0, btc_change_pct=-0.04, wire_latency_ms=120.0, proc_latency_ms=0.45,
+            detail=detail, t_recv=base.timestamp() + off, t_proc_done=base.timestamp() + off + 0.0005,
+            triggered_at=base.replace(second=off),
+        )
+
+    spread_bid, spread_ask = 0.47, 0.47 + th.spread_cents / 100.0 + 0.01
+    samples = [
+        ("1/3 Spread widening", ev(
+            AlertType.SPREAD, "UP", spread_bid, spread_ask, round((spread_ask - spread_bid) * 100, 2),
+            1450.0, 1380.0, 1320.0, 1290.0,
+            f"Spread {(spread_ask - spread_bid) * 100:.2f}¢ >= threshold {th.spread_cents:g}¢", 5)),
+        ("2/3 Observed BID depth drop", ev(
+            AlertType.LIQUIDITY, "UP", 0.52, 0.53, 1.0, 2400.0, 2400.0 * (1 - (th.depth_drop_pct + 15) / 100),
+            1800.0, 1760.0,
+            f"Observed ±{th.depth_band_cents:g}¢ depth dropped: BID -{th.depth_drop_pct + 15:.1f}% (threshold {th.depth_drop_pct:g}%)", 11)),
+        ("3/3 Observed ASK depth drop", ev(
+            AlertType.LIQUIDITY, "DOWN", 0.41, 0.42, 1.0, 1500.0, 1620.0,
+            2100.0, 2100.0 * (1 - (th.depth_drop_pct + 8) / 100),
+            f"Observed ±{th.depth_band_cents:g}¢ depth dropped: ASK -{th.depth_drop_pct + 8:.1f}% (threshold {th.depth_drop_pct:g}%)", 17)),
+        ("Sharp probability move", ev(
+            AlertType.PROB_MOVE, "UP", 0.60, 0.61, 1.0, 1900.0, 1700.0, 2200.0, 900.0,
+            f"Mid moved +{th.prob_move_cents + 1:g}.00¢ in ≤{int(th.prob_window_sec)}s (0.545 → {0.545 + (th.prob_move_cents + 1) / 100:.3f}, threshold {th.prob_move_cents:g}¢)", 23)),
+    ]
+    out = ["[SAMPLE] Example alerts - illustrative values, NOT live events.",
+           "Layout is identical to real alerts. BID and ASK depth drops are separate alerts.", ""]
+    labels = ["1/4", "2/4", "3/4", "4/4"]
+    for lab, (_, e) in zip(labels, samples):
+        out.append(f"[SAMPLE {lab}]")
+        out.append(format_alert(e))
+        out.append("")
+    out.append("Real alerts arrive automatically while you are subscribed (/stop to pause).")
+    return "\n".join(out)

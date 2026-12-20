@@ -2,6 +2,17 @@
 
 A lightweight, **read-only** external monitoring layer for Polymarket CLOB orderbook microstructure paired with live Binance `BTCUSDT` spot context and Telegram alerting.
 
+![Polymarket CLOB Monitor Demo](assets/demo.gif)
+
+*`/start` live snapshot and `/status` captured 2026-12-20 11:43:52 UTC; the liquidity drop alert is a real event logged by the demo bot at 2026-12-20 11:42:03.757 UTC.*
+
+## Who is this for?
+
+- **Polymarket market makers** watching whether their resting quotes sit in a thinning book
+- **5m BTC Up/Down scalpers** who care about spread and near-touch depth, not just the last price
+- **Quant developers** who want a small, readable reference for CLOB L2 reconstruction and microstructure alerts
+- **Trading teams** that monitor order-book liquidity across markets and want alerts delivered to Telegram
+
 ## What it monitors
 
 - **Spread** in absolute cents (`best_ask - best_bid`)
@@ -150,6 +161,8 @@ This repository is intentionally scoped as a clean **Public Demo**:
 |---|---|
 | **Basic Private Pilot ($80–$100)** | Dedicated bot, up to 3 markets, 3 custom alert thresholds, Binance BTCUSDT context, 1 tuning pass, 48 h pilot. |
 | **Custom Setup ($200–$400)** | Multiple markets / data sources, private channel, integration with your existing stack (WebSocket / API). |
+
+Looking for 2–3 Polymarket teams to test private CLOB monitoring setups.
 
 To discuss a private setup, message the demo bot's owner via the contact you received the demo from.
 
